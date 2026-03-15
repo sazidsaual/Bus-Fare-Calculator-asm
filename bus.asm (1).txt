@@ -1,0 +1,1223 @@
+; ============================================================
+;  BUS TICKET FARE CALCULATOR SYSTEM
+;  Architecture : x86-64 Linux
+;  Assembler    : NASM
+;  Syscall ABI  : Linux (rax=1 write, rax=0 read, rax=60 exit)
+; ============================================================
+
+
+; ============================================================
+;  SECTION .data  –  Initialised read-only strings & tables
+; ============================================================
+section .data
+
+; --- Welcome banner ---
+welcome_msg  db '+========================================+', 10
+             db '|                                        |', 10
+             db '|   BUS TICKET FARE CALCULATOR SYSTEM    |', 10
+             db '|                                        |', 10
+             db '+========================================+', 10, 0
+welcome_len  equ $ - welcome_msg - 1
+
+; --- Destination menu ---
+menu_header  db 10, '----- DESTINATION MENU -----', 10, 0
+menu_hdr_len equ $ - menu_header - 1
+
+dest_line1   db '1. Melaka  - RM5.00', 10, 0
+dest_line2   db '2. Johor   - RM7.00', 10, 0
+dest_line3   db '3. Penang  - RM10.00', 10, 0
+dest_line4   db '4. Ipoh    - RM12.00', 10, 0
+dest_line5   db '5. Kuantan - RM15.00', 10, 0
+
+dest_lines   dq dest_line1, dest_line2, dest_line3, dest_line4, dest_line5  ; pointer table
+
+dest_prompt  db 'Select destination (1-5): ', 0
+dest_plen    equ $ - dest_prompt - 1
+dest_error   db 10, 'ERROR: Invalid destination! Please enter 1-5', 10, 0
+dest_elen    equ $ - dest_error - 1
+
+; --- Destination name strings (used in receipt) ---
+dest_name1   db 'Melaka', 0
+dest_name2   db 'Johor', 0
+dest_name3   db 'Penang', 0
+dest_name4   db 'Ipoh', 0
+dest_name5   db 'Kuantan', 0
+dest_names   dq dest_name1, dest_name2, dest_name3, dest_name4, dest_name5
+
+; --- Fare lookup table (values stored in cents) ---
+fare_table   dw 500, 700, 1000, 1200, 1500
+
+; --- Travel date prompts ---
+date_header  db 10, '----- TRAVEL DATE -----', 10, 0
+date_hdr_len equ $ - date_header - 1
+
+day_prompt   db 'Day   (01-31): ', 0
+day_plen     equ $ - day_prompt - 1
+day_error    db 10, 'ERROR: Day must be 01-31', 10, 0
+day_elen     equ $ - day_error - 1
+
+month_prompt db 'Month (01-12): ', 0
+month_plen   equ $ - month_prompt - 1
+month_error  db 10, 'ERROR: Month must be 01-12', 10, 0
+month_elen   equ $ - month_error - 1
+
+year_prompt  db 'Year (2026-2030): ', 0
+year_plen    equ $ - year_prompt - 1
+year_error   db 10, 'ERROR: Year must be 2026-2030', 10, 0
+year_elen    equ $ - year_error - 1
+
+; --- Time slot menu ---
+time_header  db 10, '----- TIME SLOT -----', 10, 0
+time_hdr_len equ $ - time_header - 1
+
+time_line1   db '1. Morning (Peak)    - 6AM-12PM', 10, 0
+time_line2   db '2. Noon (Off-Peak)   - 12PM-4PM', 10, 0
+time_line3   db '3. Evening (Peak)    - 4PM-9PM', 10, 0
+time_line4   db '4. Night (Off-Peak)  - 9PM-6AM', 10, 0
+
+time_lines   dq time_line1, time_line2, time_line3, time_line4
+
+time_prompt  db 'Select time slot (1-4): ', 0
+time_plen    equ $ - time_prompt - 1
+time_error   db 10, 'ERROR: Invalid time slot! Please enter 1-4', 10, 0
+time_elen    equ $ - time_error - 1
+
+; --- Time slot name strings + lengths (used in receipt) ---
+time_name1   db 'Morning (Peak)', 0
+time_name1_l equ $ - time_name1 - 1
+time_name2   db 'Noon (Off-Peak)', 0
+time_name2_l equ $ - time_name2 - 1
+time_name3   db 'Evening (Peak)', 0
+time_name3_l equ $ - time_name3 - 1
+time_name4   db 'Night (Off-Peak)', 0
+time_name4_l equ $ - time_name4 - 1
+
+time_names     dq time_name1,   time_name2,   time_name3,   time_name4
+time_name_lens dq time_name1_l, time_name2_l, time_name3_l, time_name4_l
+
+; --- Ticket quantity prompts ---
+ticket_header  db 10, '----- TICKET QUANTITY -----', 10, 0
+ticket_hdr_len equ $ - ticket_header - 1
+ticket_prompt  db 'Number of tickets (1-30): ', 0
+ticket_plen    equ $ - ticket_prompt - 1
+ticket_error   db 10, 'ERROR: Tickets must be between 1 and 30', 10, 0
+ticket_elen    equ $ - ticket_error - 1
+
+; --- Payment method menu ---
+payment_header db 10, '----- PAYMENT METHOD -----', 10, 0
+pay_hdr_len    equ $ - payment_header - 1
+
+pay_line1      db '1. Card', 10, 0
+pay_line2      db '2. Cash', 10, 0
+pay_lines      dq pay_line1, pay_line2
+
+pay_prompt     db 'Select payment method (1-2): ', 0
+pay_plen       equ $ - pay_prompt - 1
+pay_error      db 10, 'ERROR: Invalid payment method! Please enter 1 or 2', 10, 0
+pay_elen       equ $ - pay_error - 1
+
+total_due_msg  db 10, 'Total Due  : RM', 0
+total_due_len  equ $ - total_due_msg - 1
+cash_prompt    db 'Enter cash amount (whole RM): RM', 0
+cash_plen      equ $ - cash_prompt - 1
+cash_error     db 10, 'ERROR: Insufficient amount! Please enter amount >= total', 10, 0
+cash_elen      equ $ - cash_error - 1
+
+; --- Receipt strings ---
+card_success    db 10, 'Payment Successful!', 10, 0
+card_suc_len    equ $ - card_success - 1
+receipt_header db 10, '========================================', 10
+               db '           OFFICIAL RECEIPT', 10
+               db '========================================', 10, 0
+rcpt_hdr_len   equ $ - receipt_header - 1
+receipt_date   db 'Date       : ', 0
+rcpt_date_len  equ $ - receipt_date - 1
+receipt_dest   db 'Destination: ', 0
+rcpt_dest_len  equ $ - receipt_dest - 1
+receipt_time   db 'Time Slot  : ', 0
+rcpt_time_len  equ $ - receipt_time - 1
+receipt_tix    db 'Tickets    : ', 0
+rcpt_tix_len   equ $ - receipt_tix - 1
+receipt_subtotal db 'Subtotal   : RM', 0
+rcpt_sub_len     equ $ - receipt_subtotal - 1
+receipt_total  db 'Total      : RM', 0
+rcpt_tot_len   equ $ - receipt_total - 1
+receipt_method db 'Payment    : ', 0
+rcpt_meth_len  equ $ - receipt_method - 1
+receipt_cash   db 'Cash Given : RM', 0
+rcpt_cash_len  equ $ - receipt_cash - 1
+receipt_change db 'Change     : RM', 0
+rcpt_chg_len   equ $ - receipt_change - 1
+receipt_footer db '========================================', 10, 10, 0
+rcpt_ftr_len   equ $ - receipt_footer - 1
+
+; --- Group discount receipt line ---
+discount_label db 'Discount   : -RM', 0
+disc_lbl_len   equ $ - discount_label - 1
+discount_info  db ' (15% group discount)', 10, 0
+disc_info_len  equ $ - discount_info - 1
+
+; --- Continue / exit menu ---
+continue_menu  db 10, '----- OPTIONS -----', 10
+               db '1. Buy another ticket', 10
+               db '2. Exit', 10, 0
+continue_mlen  equ $ - continue_menu - 1
+continue_prompt db 'Select option (1-2): ', 0
+continue_plen   equ $ - continue_prompt - 1
+continue_error db 10, 'ERROR: Invalid option! Please enter 1 or 2', 10, 0
+cont_err_len   equ $ - continue_error - 1
+
+goodbye_msg    db 10, 'Goodbye! Have a nice day!', 10, 0
+goodbye_len    equ $ - goodbye_msg - 1
+
+; --- Miscellaneous single-character strings ---
+newline  db 10, 0
+slash    db '/', 0
+dot      db '.', 0
+card_str db 'Card', 0
+cash_str db 'Cash', 0
+
+; --- Days-per-month table (non-leap year) ---
+month_days db 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+
+buffer_size equ 64
+
+
+; ============================================================
+;  SECTION .bss  –  Uninitialised variables (runtime storage)
+; ============================================================
+section .bss
+
+; --- Input buffers ---
+input_buffer   resb buffer_size
+day_buffer     resb 8
+month_buffer   resb 8
+year_buffer    resb 8
+cash_buffer    resb buffer_size
+
+; --- User selections ---
+destination    resq 1
+selected_day   resq 1
+selected_month resq 1
+selected_year  resq 1
+time_slot      resq 1
+ticket_count   resq 1
+payment_method resq 1
+cash_amount    resq 1
+
+; --- Calculated amounts (in cents) ---
+base_fare        resq 1
+subtotal_amount  resq 1     ; total before discount
+total_amount     resq 1
+change_amount    resq 1
+discount_amount  resq 1     ; 0 if no discount, else amount saved in cents
+
+; --- Scratch buffers for integer printing ---
+temp_char resb 4
+digit_buf resb 32
+
+
+; ============================================================
+;  SECTION .text  –  Executable code
+; ============================================================
+section .text
+    global _start
+
+; --- Macro: write_str addr, len ---
+; Shorthand for the write syscall (rax=1, rdi=1/stdout)
+%macro write_str 2
+    mov  rax, 1
+    mov  rdi, 1
+    mov  rsi, %1
+    mov  rdx, %2
+    syscall
+%endmacro
+
+
+; ============================================================
+;  HELPER: print_nt_str
+;  IN:  rdi = address of null-terminated string
+;  OUT: string printed to stdout
+; ============================================================
+print_nt_str:
+    push rbp
+    mov  rbp, rsp
+    push rsi
+    push rdx
+    push rcx
+
+    mov  rsi, rdi
+    xor  rcx, rcx
+.scan:
+    cmp  byte [rsi + rcx], 0    ; scan until null terminator
+    je   .found
+    inc  rcx
+    jmp  .scan
+.found:
+    mov  rax, 1
+    mov  rdi, 1
+    mov  rdx, rcx               ; length = number of bytes scanned
+    syscall
+
+    pop  rcx
+    pop  rdx
+    pop  rsi
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  HELPER: print_menu_lines
+;  IN:  rsi = address of pointer table (array of string ptrs)
+;       rcx = number of entries
+;  OUT: each string printed to stdout in order
+; ============================================================
+print_menu_lines:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r12
+    push r13
+
+    mov  r12, rsi               ; r12 = base of pointer table
+    mov  r13, rcx               ; r13 = entry count
+    xor  rbx, rbx               ; rbx = current index
+.loop:
+    cmp  rbx, r13
+    je   .done
+    mov  rdi, [r12 + rbx*8]     ; load pointer at table[rbx]
+    call print_nt_str
+    inc  rbx
+    jmp  .loop
+.done:
+    pop  r13
+    pop  r12
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  HELPER: get_validated_int
+;  Prompts, reads, parses, and range-checks an integer.
+;  Retries on error until a valid value is entered.
+;
+;  Caller sets before calling:
+;    r8  = prompt string address
+;    r9  = prompt length
+;    r10 = error string address
+;    r11 = error length
+;    r12 = minimum accepted value
+;    r13 = maximum accepted value
+;    r14 = input buffer address
+;    r15 = input buffer size
+;
+;  OUT: rax = validated integer
+; ============================================================
+get_validated_int:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+
+.retry:
+    ; Print prompt
+    mov  rax, 1
+    mov  rdi, 1
+    mov  rsi, [rbp-48]          ; prompt address (saved r8)
+    mov  rdx, [rbp-56]          ; prompt length  (saved r9)
+    syscall
+
+    ; Read user input
+    xor  rax, rax
+    xor  rdi, rdi
+    mov  rsi, r14               ; destination buffer
+    mov  rdx, r15               ; max bytes to read
+    syscall
+
+    ; Convert ASCII string to integer
+    mov  rdi, r14
+    call ascii_to_int           ; result in rax
+
+    ; Range check: min <= rax <= max
+    cmp  rax, r12
+    jl   .bad
+    cmp  rax, r13
+    jg   .bad
+    jmp  .ok
+
+.bad:
+    ; Print error and retry
+    mov  rax, 1
+    mov  rdi, 1
+    mov  rsi, [rbp-64]          ; error address (saved r10)
+    mov  rdx, [rbp-72]          ; error length  (saved r11)
+    syscall
+    jmp  .retry
+
+.ok:
+    pop  r11
+    pop  r10
+    pop  r9
+    pop  r8
+    pop  rdi
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  ENTRY POINT: _start
+; ============================================================
+_start:
+    write_str welcome_msg, welcome_len
+
+; --- Main transaction loop ---
+main_loop:
+    call get_destination
+    call get_date
+    call get_time_slot
+    call get_ticket_count
+    call calculate_fare
+    call get_payment_method
+
+    cmp  qword [payment_method], 1
+    je   .card
+
+.cash:
+    call do_cash_payment
+    jmp  .done
+
+.card:
+    write_str card_success, card_suc_len
+
+.done:
+    call print_receipt
+    call ask_continue
+    cmp  rax, 1
+    je   main_loop              ; loop if user chose "buy another ticket"
+
+    write_str goodbye_msg, goodbye_len
+    mov  rax, 60                ; syscall: exit
+    xor  rdi, rdi               ; exit code 0
+    syscall
+
+
+; ============================================================
+;  get_destination
+;  OUT: [destination] = 1–5
+; ============================================================
+get_destination:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str menu_header, menu_hdr_len
+    lea  rsi, [dest_lines]
+    mov  rcx, 5
+    call print_menu_lines
+
+    mov  r8,  dest_prompt
+    mov  r9,  dest_plen
+    mov  r10, dest_error
+    mov  r11, dest_elen
+    mov  r12, 1                 ; min
+    mov  r13, 5                 ; max
+    lea  r14, [input_buffer]
+    mov  r15, buffer_size
+    call get_validated_int
+
+    mov  [destination], rax
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  get_date
+;  OUT: [selected_day], [selected_month], [selected_year]
+;  Validates day against the actual days in the chosen month.
+; ============================================================
+get_date:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str date_header, date_hdr_len
+
+.get_day:
+    mov  r8,  day_prompt
+    mov  r9,  day_plen
+    mov  r10, day_error
+    mov  r11, day_elen
+    mov  r12, 1
+    mov  r13, 31
+    lea  r14, [day_buffer]
+    mov  r15, 8
+    call get_validated_int
+    mov  [selected_day], rax
+
+.get_month:
+    mov  r8,  month_prompt
+    mov  r9,  month_plen
+    mov  r10, month_error
+    mov  r11, month_elen
+    mov  r12, 1
+    mov  r13, 12
+    lea  r14, [month_buffer]
+    mov  r15, 8
+    call get_validated_int
+    mov  [selected_month], rax
+
+.get_year:
+    mov  r8,  year_prompt
+    mov  r9,  year_plen
+    mov  r10, year_error
+    mov  r11, year_elen
+    mov  r12, 2026
+    mov  r13, 2030
+    lea  r14, [year_buffer]
+    mov  r15, 8
+    call get_validated_int
+    mov  [selected_year], rax
+
+    ; Cross-validate day against month length
+    call validate_day_of_month
+    cmp  rax, 0
+    je   .bad_day
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
+
+.bad_day:
+    write_str day_error, day_elen
+    jmp  .get_day
+
+
+; ============================================================
+;  validate_day_of_month
+;  IN:  [selected_day], [selected_month], [selected_year]
+;  OUT: rax = 1 (valid) or 0 (invalid)
+;  Leap year uses full Gregorian rule:
+;    divisible by 4   → leap
+;    divisible by 100 → NOT leap (override)
+;    divisible by 400 → leap     (override override)
+; ============================================================
+validate_day_of_month:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r15
+
+    ; Look up standard days-in-month
+    mov  rax, [selected_month]
+    dec  rax                        ; 0-based index into month_days
+    lea  rbx, [month_days]
+    movzx r15, byte [rbx + rax]     ; r15 = max days for this month
+
+    ; Leap year check — only relevant for February
+    cmp  qword [selected_month], 2
+    jne  .check
+
+    ; Step 1: divisible by 4?
+    mov  rax, [selected_year]
+    xor  rdx, rdx
+    mov  rcx, 4
+    div  rcx
+    cmp  rdx, 0
+    jne  .check                     ; not div by 4 → not leap, keep 28
+
+    ; Step 2: divisible by 100?
+    mov  rax, [selected_year]
+    xor  rdx, rdx
+    mov  rcx, 100
+    div  rcx
+    cmp  rdx, 0
+    jne  .is_leap                   ; div by 4 but not 100 → leap
+
+    ; Step 3: divisible by 400?
+    mov  rax, [selected_year]
+    xor  rdx, rdx
+    mov  rcx, 400
+    div  rcx
+    cmp  rdx, 0
+    jne  .check                     ; div by 100 but not 400 → not leap, keep 28
+
+.is_leap:
+    mov  r15, 29                    ; full Gregorian leap year → allow day 29
+
+.check:
+    cmp  r15, [selected_day]        ; if max_days < selected_day → invalid
+    jl   .invalid
+
+    mov  rax, 1
+    pop  r15
+    pop  rbx
+    pop  rbp
+    ret
+
+.invalid:
+    xor  rax, rax
+    pop  r15
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  get_time_slot
+;  OUT: [time_slot] = 1–4
+; ============================================================
+get_time_slot:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str time_header, time_hdr_len
+    lea  rsi, [time_lines]
+    mov  rcx, 4
+    call print_menu_lines
+
+    mov  r8,  time_prompt
+    mov  r9,  time_plen
+    mov  r10, time_error
+    mov  r11, time_elen
+    mov  r12, 1
+    mov  r13, 4
+    lea  r14, [input_buffer]
+    mov  r15, buffer_size
+    call get_validated_int
+
+    mov  [time_slot], rax
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  get_ticket_count
+;  OUT: [ticket_count] = 1–30
+; ============================================================
+get_ticket_count:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str ticket_header, ticket_hdr_len
+
+    mov  r8,  ticket_prompt
+    mov  r9,  ticket_plen
+    mov  r10, ticket_error
+    mov  r11, ticket_elen
+    mov  r12, 1
+    mov  r13, 30
+    lea  r14, [input_buffer]
+    mov  r15, buffer_size
+    call get_validated_int
+
+    mov  [ticket_count], rax
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  calculate_fare
+;  IN:  [destination], [ticket_count], [time_slot]
+;  OUT: [total_amount] in cents, [discount_amount] in cents
+;  Peak slots (1 = Morning, 3 = Evening) double the fare.
+;  Group discount: 10+ tickets → 15% off the total.
+; ============================================================
+calculate_fare:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+
+    ; Look up base fare from table
+    mov  rax, [destination]
+    dec  rax                        ; 0-based index
+    shl  rax, 1                     ; x2 because each entry is a word (2 bytes)
+    lea  rbx, [fare_table]
+    movzx rax, word [rbx + rax]
+    mov  [base_fare], rax
+
+    ; Multiply base fare by ticket count
+    mov  rax, [base_fare]
+    mov  rbx, [ticket_count]
+    xor  rdx, rdx                   ; clear rdx before mul
+    mul  rbx
+
+    ; Apply peak surcharge if applicable
+    mov  rcx, [time_slot]
+    cmp  rcx, 1
+    je   .peak                      ; slot 1 = Morning Peak
+    cmp  rcx, 3
+    je   .peak                      ; slot 3 = Evening Peak
+
+    mov  [total_amount], rax        ; off-peak: store total, rax preserved for discount_check
+    jmp  .discount_check
+
+.peak:
+    shl  rax, 1                     ; x2 for peak pricing
+    mov  [total_amount], rax
+
+    ; ── Group discount (10+ tickets = 15% off) ──────────────
+.discount_check:
+    mov  [subtotal_amount], rax     ; save pre-discount total for receipt
+    cmp  qword [ticket_count], 10
+    jl   .no_discount               ; fewer than 10 tickets → no discount
+
+    ; discount = total * 15 / 100
+    mov  rax, [total_amount]
+    imul rax, rax, 15
+    xor  rdx, rdx
+    mov  rbx, 100
+    div  rbx
+    mov  [discount_amount], rax     ; save the discount amount
+
+    ; total = total - discount
+    mov  rax, [total_amount]
+    sub  rax, [discount_amount]
+    mov  [total_amount], rax
+    jmp  .done
+
+.no_discount:
+    mov  qword [discount_amount], 0 ; no discount applied
+
+.done:
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  get_payment_method
+;  OUT: [payment_method] = 1 (Card) or 2 (Cash)
+; ============================================================
+get_payment_method:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str payment_header, pay_hdr_len
+    lea  rsi, [pay_lines]
+    mov  rcx, 2
+    call print_menu_lines
+
+    mov  r8,  pay_prompt
+    mov  r9,  pay_plen
+    mov  r10, pay_error
+    mov  r11, pay_elen
+    mov  r12, 1
+    mov  r13, 2
+    lea  r14, [input_buffer]
+    mov  r15, buffer_size
+    call get_validated_int
+
+    mov  [payment_method], rax
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  do_cash_payment
+;  IN:  [total_amount]
+;  OUT: [cash_amount], [change_amount]
+;  Retries until cash entered is >= total.
+; ============================================================
+do_cash_payment:
+    push rbp
+    mov  rbp, rsp
+
+.retry:
+    ; Show breakdown before asking for cash
+    write_str receipt_subtotal, rcpt_sub_len
+    mov  rax, [subtotal_amount]
+    call print_dollars_cents
+    call print_newline
+
+    ; Only show discount line if group discount was applied
+    cmp  qword [discount_amount], 0
+    je   .show_due
+    write_str discount_label, disc_lbl_len
+    mov  rax, [discount_amount]
+    call print_dollars_cents
+    write_str discount_info, disc_info_len
+
+.show_due:
+    write_str total_due_msg, total_due_len
+    mov  rax, [total_amount]
+    call print_dollars_cents
+    call print_newline
+
+    write_str cash_prompt, cash_plen
+
+    ; Read cash amount from user
+    xor  rax, rax
+    xor  rdi, rdi
+    mov  rsi, cash_buffer
+    mov  rdx, buffer_size
+    syscall
+
+    call parse_dollars_cents        ; converts whole RM to cents → [cash_amount]
+    cmp  rax, 0
+    je   .bad_input                 ; parse failed (non-numeric input)
+
+    mov  rax, [cash_amount]
+    cmp  rax, [total_amount]
+    jl   .insuf                     ; insufficient cash
+
+    ; Calculate change
+    mov  rax, [cash_amount]
+    sub  rax, [total_amount]
+    mov  [change_amount], rax
+
+    pop  rbp
+    ret
+
+.bad_input:
+    write_str cash_error, cash_elen
+    jmp  .retry
+
+.insuf:
+    write_str cash_error, cash_elen
+    jmp  .retry
+
+
+; ============================================================
+;  parse_dollars_cents
+;  IN:  cash_buffer (whole RM string from user)
+;  OUT: [cash_amount] in cents (RM × 100)
+;       rax = 1 on success, 0 on invalid input
+; ============================================================
+parse_dollars_cents:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r12
+
+    lea  r12, [cash_buffer]
+    xor  rax, rax
+
+.loop:
+    movzx rbx, byte [r12]
+    cmp  rbx, 0xA               ; newline = end of input
+    je   .done
+    cmp  rbx, 0                 ; null = end of string
+    je   .done
+    cmp  rbx, '0'
+    jl   .fail                  ; non-digit character → invalid
+    cmp  rbx, '9'
+    jg   .fail
+    sub  rbx, '0'               ; ASCII to integer digit
+    imul rax, rax, 10
+    add  rax, rbx
+    inc  r12
+    jmp  .loop
+
+.done:
+    imul rax, rax, 100          ; convert whole RM to cents
+    mov  [cash_amount], rax
+    mov  rax, 1                 ; return success
+    jmp  .out
+
+.fail:
+    xor  rax, rax               ; return failure
+
+.out:
+    pop  r12
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_receipt
+;  IN:  all [selected_*], [total_amount], [payment_method],
+;       [cash_amount], [change_amount]
+;  OUT: formatted receipt printed to stdout
+; ============================================================
+print_receipt:
+    push rbp
+    mov  rbp, rsp
+
+    write_str receipt_header, rcpt_hdr_len
+
+    ; Date line: DD/MM/YYYY
+    write_str receipt_date, rcpt_date_len
+    mov  rax, [selected_day]
+    call print_two_digits
+    write_str slash, 1
+    mov  rax, [selected_month]
+    call print_two_digits
+    write_str slash, 1
+    mov  rax, [selected_year]
+    call print_int
+    call print_newline
+
+    ; Destination
+    write_str receipt_dest, rcpt_dest_len
+    mov  rax, [destination]
+    call print_dest_name
+    call print_newline
+
+    ; Time slot
+    write_str receipt_time, rcpt_time_len
+    mov  rax, [time_slot]
+    call print_time_name
+    call print_newline
+
+    ; Ticket count
+    write_str receipt_tix, rcpt_tix_len
+    mov  rax, [ticket_count]
+    call print_int
+    call print_newline
+
+    ; Subtotal (always shown)
+    write_str receipt_subtotal, rcpt_sub_len
+    mov  rax, [subtotal_amount]
+    call print_dollars_cents
+    call print_newline
+
+    ; Discount line (only shown if group discount was applied)
+    cmp  qword [discount_amount], 0
+    je   .show_total
+    write_str discount_label, disc_lbl_len
+    mov  rax, [discount_amount]
+    call print_dollars_cents
+    write_str discount_info, disc_info_len
+
+.show_total:
+    ; Final total (after discount, if any)
+    write_str receipt_total, rcpt_tot_len
+    mov  rax, [total_amount]
+    call print_dollars_cents
+    call print_newline
+
+.show_payment:
+    ; Payment method + cash details if applicable
+    write_str receipt_method, rcpt_meth_len
+    cmp  qword [payment_method], 1
+    je   .card
+
+    write_str cash_str, 4
+    call print_newline
+    write_str receipt_cash, rcpt_cash_len
+    mov  rax, [cash_amount]
+    call print_dollars_cents
+    call print_newline
+    write_str receipt_change, rcpt_chg_len
+    mov  rax, [change_amount]
+    call print_dollars_cents
+    call print_newline
+    jmp  .footer
+
+.card:
+    write_str card_str, 4
+    call print_newline
+
+.footer:
+    write_str receipt_footer, rcpt_ftr_len
+
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_dest_name
+;  IN:  rax = destination index (1-based)
+;  OUT: destination name string printed to stdout
+; ============================================================
+print_dest_name:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+
+    dec  rax                        ; 0-based index
+    lea  rbx, [dest_names]
+    mov  rdi, [rbx + rax*8]         ; load pointer from table
+    call print_nt_str
+
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_time_name
+;  IN:  rax = time slot index (1-based)
+;  OUT: time slot name string printed to stdout
+; ============================================================
+print_time_name:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push rdx
+
+    dec  rax                        ; 0-based index
+    lea  rbx, [time_names]
+    mov  rsi, [rbx + rax*8]         ; string address
+    lea  rbx, [time_name_lens]
+    mov  rdx, [rbx + rax*8]         ; string length
+
+    mov  rax, 1
+    mov  rdi, 1
+    syscall
+
+    pop  rdx
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_dollars_cents
+;  IN:  rax = amount in cents
+;  OUT: printed as "D.CC" format (e.g. 1500 → "15.00")
+; ============================================================
+print_dollars_cents:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push r14
+    push rdx
+
+    xor  rdx, rdx
+    mov  rbx, 100
+    div  rbx                    ; rax = whole dollars, rdx = cents remainder
+    mov  r14, rdx
+
+    call print_int              ; print whole dollar part
+    write_str dot, 1
+    mov  rax, r14
+    call print_two_digits       ; print cents as exactly 2 digits
+
+    pop  rdx
+    pop  r14
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_int
+;  IN:  rax = non-negative integer
+;  OUT: decimal string printed to stdout (no newline)
+; ============================================================
+print_int:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+
+    lea  rcx, [digit_buf + 31]
+    mov  byte [rcx], 0
+    mov  rbx, 10
+
+    test rax, rax
+    jnz  .build
+    dec  rcx
+    mov  byte [rcx], '0'        ; special case: print "0"
+    jmp  .print
+
+.build:
+    ; Build digits right-to-left in digit_buf
+    xor  rdx, rdx
+    div  rbx                    ; rdx = digit, rax = quotient
+    add  dl, '0'
+    dec  rcx
+    mov  [rcx], dl
+    test rax, rax
+    jnz  .build
+
+.print:
+    lea  rdx, [digit_buf + 31]
+    sub  rdx, rcx               ; length = end - current position
+
+    mov  rax, 1
+    mov  rdi, 1
+    mov  rsi, rcx
+    syscall
+
+    pop  rdi
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_two_digits
+;  IN:  rax = integer 0–99
+;  OUT: always prints exactly 2 digits (e.g. 5 → "05")
+; ============================================================
+print_two_digits:
+    push rbp
+    mov  rbp, rsp
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push r10
+
+    xor  rdx, rdx
+    mov  rbx, 10
+    div  rbx                    ; al = tens digit, rdx = units digit
+    mov  r10, rdx
+
+    add  al, '0'
+    mov  [temp_char], al
+    write_str temp_char, 1      ; print tens digit
+
+    mov  rax, r10
+    add  al, '0'
+    mov  [temp_char], al
+    write_str temp_char, 1      ; print units digit
+
+    pop  r10
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    pop  rax
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  print_newline
+;  OUT: newline character printed to stdout
+; ============================================================
+print_newline:
+    push rbp
+    mov  rbp, rsp
+    write_str newline, 1
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  ascii_to_int
+;  IN:  rdi = address of digit string (null or newline terminated)
+;  OUT: rax = parsed integer (stops at first non-digit)
+; ============================================================
+ascii_to_int:
+    push rbp
+    mov  rbp, rsp
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+
+    xor  rax, rax
+    mov  rsi, rdi
+
+.loop:
+    movzx rdx, byte [rsi]
+    cmp  rdx, 0xA               ; newline = end
+    je   .done
+    cmp  rdx, 0                 ; null = end
+    je   .done
+    cmp  rdx, '0'
+    jl   .done                  ; below '0' = not a digit
+    cmp  rdx, '9'
+    jg   .done                  ; above '9' = not a digit
+
+    sub  rdx, '0'               ; ASCII to integer digit
+    mov  r9,  rdx
+    mov  rbx, 10
+    xor  rdx, rdx
+    mul  rbx                    ; rax = rax * 10
+    add  rax, r9
+    inc  rsi
+    jmp  .loop
+
+.done:
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    pop  rbp
+    ret
+
+
+; ============================================================
+;  ask_continue
+;  OUT: rax = 1 (buy another) or 2 (exit)
+; ============================================================
+ask_continue:
+    push rbp
+    mov  rbp, rsp
+    push r12
+    push r13
+    push r14
+    push r15
+
+    write_str continue_menu, continue_mlen
+
+    mov  r8,  continue_prompt
+    mov  r9,  continue_plen
+    mov  r10, continue_error
+    mov  r11, cont_err_len
+    mov  r12, 1
+    mov  r13, 2
+    lea  r14, [input_buffer]
+    mov  r15, buffer_size
+    call get_validated_int
+
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    ret
